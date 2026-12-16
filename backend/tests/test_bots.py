@@ -40,10 +40,11 @@ def test_telegram_webhook_queues_only_private_updates(monkeypatch):
 def test_whatsapp_verifies_raw_body_and_queues_message(monkeypatch):
     secret = "app-secret"
     monkeypatch.setenv("WHATSAPP_APP_SECRET", secret)
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "phone-123")
     queued = []
     monkeypatch.setattr(bots, "_enqueue", lambda channel, payload: queued.append((channel, payload)))
-    payload = {"entry": [{"changes": [{"value": {"messages": [
-        {"id": "wamid-1", "from": "15551234567", "text": {"body": "help"}}
+    payload = {"entry": [{"changes": [{"value": {"metadata": {"phone_number_id": "phone-123"}, "messages": [
+        {"id": "wamid-1", "from": "15551234567", "type": "text", "text": {"body": "help"}}
     ]}}]}]}
     body = json.dumps(payload).encode()
     signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
@@ -60,14 +61,23 @@ def test_whatsapp_rejects_invalid_signature(monkeypatch):
     assert response.status_code == 403
 
 
+def test_whatsapp_get_subscription_challenge(monkeypatch):
+    monkeypatch.setenv("WHATSAPP_VERIFY_TOKEN", "verify-me")
+    response = client.get("/webhooks/whatsapp", params={
+        "hub.mode": "subscribe", "hub.verify_token": "verify-me", "hub.challenge": "challenge-123"})
+    assert response.status_code == 200
+    assert response.text == "challenge-123"
+
+
 def test_whatsapp_webhook_splits_batched_messages(monkeypatch):
     secret = "app-secret"
     monkeypatch.setenv("WHATSAPP_APP_SECRET", secret)
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "phone-123")
     queued = []
     monkeypatch.setattr(bots, "_enqueue", lambda channel, payload: queued.append((channel, payload)))
-    payload = {"entry": [{"changes": [{"value": {"messages": [
-        {"id": "wamid-1", "from": "15551234567", "text": {"body": "help"}},
-        {"id": "wamid-2", "from": "15551234567", "text": {"body": "tasks"}},
+    payload = {"entry": [{"changes": [{"value": {"metadata": {"phone_number_id": "phone-123"}, "messages": [
+        {"id": "wamid-1", "from": "15551234567", "type": "text", "text": {"body": "help"}},
+        {"id": "wamid-2", "from": "15551234567", "type": "text", "text": {"body": "tasks"}},
     ]}}]}]}
     body = json.dumps(payload).encode()
     signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
@@ -75,6 +85,30 @@ def test_whatsapp_webhook_splits_batched_messages(monkeypatch):
     assert response.status_code == 200
     assert len(queued) == 2
     assert [bots._whatsapp_messages(item[1])[0][1] for item in queued] == ["wamid-1", "wamid-2"]
+
+
+def test_whatsapp_webhook_scopes_phone_and_supported_private_types(monkeypatch):
+    secret, phone_id = "app-secret", "configured-phone"
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", secret)
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", phone_id)
+    queued = []
+    monkeypatch.setattr(bots, "_enqueue", lambda channel, payload: queued.append(payload))
+    value = {"metadata": {"phone_number_id": "other-phone"}, "messages": [
+        {"id": "wrong-phone", "from": "123", "type": "text", "text": {"body": "help"}}]}
+    body = json.dumps({"entry": [{"changes": [{"value": value}]}]}).encode()
+    signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    assert client.post("/webhooks/whatsapp", content=body, headers={"X-Hub-Signature-256": signature}).status_code == 200
+    assert not queued
+    value = {"metadata": {"phone_number_id": phone_id}, "messages": [
+        {"id": "image-unsupported", "from": "123", "type": "image", "image": {"id": "media"}},
+        {"id": "status-like", "from": "123", "type": "text", "text": {"body": "help"}, "group_id": "g1"},
+        {"id": "valid-text", "from": "123", "type": "text", "text": {"body": "help"}},
+    ]}
+    body = json.dumps({"entry": [{"changes": [{"value": value}]}]}).encode()
+    signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    assert client.post("/webhooks/whatsapp", content=body, headers={"X-Hub-Signature-256": signature}).status_code == 200
+    assert len(queued) == 1
+    assert bots._whatsapp_messages(queued[0]) == [("123", "valid-text", "help")]
 
 
 def test_whatsapp_delivery_builds_usable_button_replies(monkeypatch):
@@ -86,6 +120,98 @@ def test_whatsapp_delivery_builds_usable_button_replies(monkeypatch):
     payload = json.loads(requests[0].data)
     buttons = payload["interactive"]["action"]["buttons"]
     assert [button["reply"]["id"] for button in buttons] == ["tasks", "optimize", "schedule"]
+
+
+def test_whatsapp_workspace_export_uses_supported_text_document(monkeypatch):
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "test-token")
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "phone-id")
+    requests = []
+    class Response:
+        def __init__(self, body=b""):
+            self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *_args): return False
+        def read(self): return self.body
+    def fake_urlopen(request, timeout):
+        requests.append(request)
+        return Response(b'{"id":"media-1"}' if len(requests) == 1 else b"{}")
+    monkeypatch.setattr(bots.urllib.request, "urlopen", fake_urlopen)
+    bots._send("whatsapp", "15551234567", "__EXPORT__{\"schema_version\":1}")
+    assert len(requests) == 2
+    assert b"filename=\"gridshift-workspace.txt\"" in requests[0].data
+    assert b"Content-Type: text/plain" in requests[0].data
+    sent = json.loads(requests[1].data)
+    assert sent["document"]["filename"] == "gridshift-workspace.txt"
+
+
+def test_whatsapp_text_export_roundtrips_from_txt_attachment(monkeypatch):
+    from app import bot_worker
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", "phone-id")
+    monkeypatch.setattr(bot_worker, "_whatsapp_messages", lambda _payload: [("u", "m", "__FILE__" + json.dumps({"channel": "whatsapp", "file_id": "f", "filename": "gridshift-workspace.txt"}))])
+    monkeypatch.setattr(bot_worker, "_claim_event", lambda *_: "lease")
+    monkeypatch.setattr(bot_worker, "_begin_bot_transaction", lambda: None)
+    monkeypatch.setattr(bot_worker, "_end_bot_transaction", lambda *_: [])
+    monkeypatch.setattr(bot_worker, "_commit_bot_writes", lambda: None)
+    monkeypatch.setattr(bot_worker, "_finish_event", lambda *_: None)
+    monkeypatch.setattr(bot_worker, "_release_event", lambda *_: None)
+    monkeypatch.setattr(bot_worker, "_pending_reply", lambda *_: None)
+    monkeypatch.setattr(bot_worker, "_dispatch_reply", lambda *_: None)
+    monkeypatch.setattr(bot_worker, "_record_whatsapp_inbound", lambda *_: None)
+    monkeypatch.setattr(bot_worker, "_provider_received_at", lambda *_: 1)
+    monkeypatch.setattr(bot_worker, "_download_document", lambda _doc: b'{"schema_version":1,"workflow":{"tasks":[],"outages":[]}}')
+    imported = []
+    monkeypatch.setattr(bot_worker, "handle_message", lambda _c, _u, text: imported.append(text) or "preview")
+    monkeypatch.setattr(bot_worker, "_enqueue_reply", lambda *_: None)
+    result = bot_worker.handler({"Records": [{"messageId": "m", "body": json.dumps({"channel": "whatsapp", "payload": {}})}]}, None)
+    assert result["batchItemFailures"] == []
+    assert imported[0].startswith("import {")
+
+
+def test_whatsapp_webhook_worker_and_mocked_provider_delivery_acceptance(monkeypatch):
+    from app import bot_delivery, bot_worker
+    secret, phone_id = "app-secret", "phone-test"
+    monkeypatch.setenv("WHATSAPP_APP_SECRET", secret)
+    monkeypatch.setenv("WHATSAPP_PHONE_NUMBER_ID", phone_id)
+    monkeypatch.setenv("WHATSAPP_ACCESS_TOKEN", "mock-token")
+    queued_inbound, queued_replies = [], []
+    monkeypatch.setattr(bots, "_enqueue", lambda channel, payload: queued_inbound.append({"channel": channel, "payload": payload}))
+    payload = {"entry": [{"changes": [{"value": {"metadata": {"phone_number_id": phone_id}, "messages": [
+        {"id": "wamid-acceptance", "from": "15550001111", "timestamp": "2000000000",
+         "type": "text", "text": {"body": "help"}}
+    ]}}]}]}
+    raw = json.dumps(payload).encode()
+    signature = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    response = client.post("/webhooks/whatsapp", content=raw, headers={"X-Hub-Signature-256": signature})
+    assert response.status_code == 200 and len(queued_inbound) == 1
+
+    monkeypatch.setattr(bots, "_workspace", lambda *_: None)
+    for name, value in {
+        "_claim_event": lambda *_: "lease", "_begin_bot_transaction": lambda: None,
+        "_end_bot_transaction": lambda *_: [], "_commit_bot_writes": lambda: None,
+        "_finish_event": lambda *_: None, "_release_event": lambda *_: None,
+        "_pending_reply": lambda *_: None, "_dispatch_reply": lambda *_: None,
+        "_record_whatsapp_inbound": lambda *_: None, "_provider_received_at": lambda *_: 2_000_000_000,
+        "_enqueue_reply": lambda channel, user, text, event: queued_replies.append(
+            {"reply_id": "reply-acceptance", "channel": channel, "user_id": user, "text": text}),
+    }.items():
+        monkeypatch.setattr(bot_worker, name, value)
+    worker_result = bot_worker.handler({"Records": [{"messageId": "sqs-in", "body": json.dumps(queued_inbound[0])}]}, None)
+    assert worker_result["batchItemFailures"] == []
+    assert queued_replies and "GridShift commands" in queued_replies[0]["text"]
+
+    class Table:
+        def get_item(self, Key, **_kwargs):
+            if Key["workspace_key"] == "inbound:whatsapp:15550001111":
+                return {"Item": {"last_inbound_at": 2_000_000_000}}
+            return {}
+    monkeypatch.setattr(bots, "_table", lambda: Table())
+    requests = []
+    monkeypatch.setattr(bots.urllib.request, "urlopen", lambda request, timeout: (requests.append(request), nullcontext())[1])
+    delivery_result = bot_delivery.handler({"Records": [{"messageId": "sqs-out", "body": json.dumps(queued_replies[0])}]}, None)
+    assert delivery_result["batchItemFailures"] == []
+    assert requests[0].full_url.endswith(f"/{phone_id}/messages")
+    sent = json.loads(requests[0].data)
+    assert sent["to"] == "15550001111"
 
 
 def test_reply_is_durable_write_in_bot_transaction(monkeypatch):

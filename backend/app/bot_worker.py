@@ -59,7 +59,8 @@ def handler(event: dict[str, Any], _context: Any) -> dict[str, list[dict[str, st
                             reply = "File not imported. The attachment metadata is not valid UTF-8."
                         else:
                             filename = str(document.get("filename", "upload")) if isinstance(document, dict) else ""
-                            if not isinstance(document, dict) or not document.get("file_id") or not filename.lower().endswith((".csv", ".json")):
+                            is_json_export = filename.lower().endswith(".json") or (channel == "whatsapp" and filename.lower().endswith(".txt"))
+                            if not isinstance(document, dict) or not document.get("file_id") or not (filename.lower().endswith(".csv") or is_json_export):
                                 reply = "File not imported. Send a UTF-8 CSV report or a GridShift JSON workspace export."
                             else:
                                 try:

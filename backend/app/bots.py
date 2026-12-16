@@ -1055,17 +1055,25 @@ def _whatsapp_messages(payload: dict[str, Any]) -> list[tuple[str, str, str]]:
         for change in entry.get("changes", []):
             value = change.get("value", {})
             for message in value.get("messages", []):
+                if message.get("group_id") or (message.get("context") or {}).get("group_id"):
+                    continue
+                message_type = message.get("type")
+                if message_type not in {"text", "interactive", "document"}:
+                    continue
                 sender = message.get("from_user_id") or message.get("from")
-                text = message.get("text", {}).get("body")
+                text = message.get("text", {}).get("body") if message_type == "text" else None
                 button_reply = message.get("interactive", {}).get("button_reply")
-                if button_reply:
+                list_reply = message.get("interactive", {}).get("list_reply")
+                if message_type == "interactive" and button_reply:
                     text = button_reply.get("id")
+                elif message_type == "interactive" and list_reply:
+                    text = list_reply.get("id")
                 document = message.get("document")
-                if document:
+                if message_type == "document" and document:
                     text = "__FILE__" + json.dumps({"channel": "whatsapp", "file_id": document["id"],
                                                      "filename": document.get("filename", "upload"),
                                                      "mime_type": document.get("mime_type", "")})
-                if sender and text:
+                if sender and text and message.get("id"):
                     records.append((str(sender), str(message.get("id", "")), text))
     return records
 
@@ -1075,7 +1083,10 @@ def _whatsapp_single_message_events(payload: dict[str, Any]) -> list[dict[str, A
     for entry in payload.get("entry", []):
         for change in entry.get("changes", []):
             for message in change.get("value", {}).get("messages", []):
-                events.append({"entry": [{"changes": [{"value": {"messages": [message]}}]}]})
+                value = {key: change.get("value", {}).get(key) for key in ("metadata", "messaging_product")
+                         if key in change.get("value", {})}
+                value["messages"] = [message]
+                events.append({"entry": [{"changes": [{"value": value}]}]})
     return events
 
 
@@ -1124,13 +1135,15 @@ def _send(channel: str, user_id: str, text: str) -> None:
             phone_id = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
             if not phone_id:
                 raise RuntimeError("WhatsApp sending is not configured")
-            body = _multipart(boundary, {"messaging_product": "whatsapp"}, "file", "gridshift-workspace.json", content)
+            # Meta's supported WhatsApp document formats include text, but not
+            # application/json. The .txt contains the same versioned JSON.
+            body = _multipart(boundary, {"messaging_product": "whatsapp"}, "file", "gridshift-workspace.txt", content, "text/plain")
             upload = urllib.request.Request(f"https://graph.facebook.com/{version}/{phone_id}/media", data=body,
                                             headers={"Authorization": f"Bearer {token}", "Content-Type": f"multipart/form-data; boundary={boundary}"})
             with urllib.request.urlopen(upload, timeout=15) as response:
                 media_id = json.loads(response.read())["id"]
             payload = {"messaging_product": "whatsapp", "to": user_id, "type": "document",
-                       "document": {"id": media_id, "filename": "gridshift-workspace.json"}}
+                       "document": {"id": media_id, "filename": "gridshift-workspace.txt"}}
             endpoint = f"https://graph.facebook.com/{version}/{phone_id}/messages"
             request = urllib.request.Request(endpoint, data=json.dumps(payload).encode(), headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=15):
@@ -1279,6 +1292,20 @@ async def whatsapp_webhook(request: Request, x_hub_signature_256: str | None = H
         payload = json.loads(body)
     except json.JSONDecodeError as error:
         raise HTTPException(status_code=400, detail="Invalid WhatsApp update") from error
-    for message_event in _whatsapp_single_message_events(payload):
+    expected_phone_id = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
+    if not expected_phone_id:
+        raise HTTPException(status_code=503, detail="WhatsApp phone number is not configured")
+    scoped_events = []
+    for entry in payload.get("entry", []):
+        for change in entry.get("changes", []):
+            value = change.get("value", {})
+            phone_id = str(value.get("metadata", {}).get("phone_number_id", ""))
+            if phone_id != expected_phone_id:
+                continue
+            one_change = {"entry": [{"changes": [{"value": value}]}]}
+            scoped_events.extend(_whatsapp_single_message_events(one_change))
+    for message_event in scoped_events:
+        if not _whatsapp_messages(message_event):
+            continue
         _enqueue("whatsapp", message_event)
     return {"ok": True}
