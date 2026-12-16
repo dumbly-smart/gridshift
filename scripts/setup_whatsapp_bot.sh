@@ -47,8 +47,8 @@ ask_secret "App secret (App settings > Basic > App secret)" APP_SECRET
 ask_secret "Access token (WhatsApp > API Setup, or a system-user token)" ACCESS_TOKEN
 read -r -p "Phone number ID (WhatsApp > API Setup, under the From number): " PHONE_ID
 [[ "$PHONE_ID" =~ ^[0-9]+$ ]] || { echo "The phone number ID is the long number, digits only." >&2; exit 1; }
-read -r -p "Graph API version [v27.0]: " GRAPH_VERSION
-GRAPH_VERSION="${GRAPH_VERSION:-v27.0}"
+read -r -p "Graph API version, as shown in Meta's API Setup sample [v25.0]: " GRAPH_VERSION
+GRAPH_VERSION="${GRAPH_VERSION:-v25.0}"
 # The verify token is a password you choose; Meta sends it back once to prove the webhook is yours.
 VERIFY_TOKEN="$(openssl rand -hex 24 2>/dev/null || python -c 'import secrets;print(secrets.token_hex(24))')"
 
