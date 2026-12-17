@@ -75,6 +75,9 @@
 
 .main { min-width: 0; padding: var(--s-9) var(--s-9) var(--s-10); outline: none; }
 .page { max-width: var(--content-max); margin: 0 auto; view-transition-name: page; }
+/* Live call is shown on a projector: use the width, and keep the whole plan on one screen. */
+.page:has(:global(.live-page)) { max-width: 1560px; }
+.main:has(:global(.live-page)) { padding-block: var(--s-6); }
 /* First visit to a page this session: its header and sections rise in, one after another. */
 @media (prefers-reduced-motion: no-preference) {
   .page[data-first='true'] > *,
@@ -101,7 +104,7 @@
   .phoneBar .menu { left: auto; right: 0; top: calc(100% + 8px); bottom: auto; }
   .main { padding: var(--s-6) var(--s-4) calc(var(--tabbar-h) + var(--s-8) + env(safe-area-inset-bottom)); }
   .tabbar {
-    position: fixed; z-index: 30; left: var(--s-3); right: var(--s-3); bottom: calc(var(--s-3) + env(safe-area-inset-bottom)); display: grid; grid-template-columns: repeat(6, 1fr);
+    position: fixed; z-index: 30; left: var(--s-3); right: var(--s-3); bottom: calc(var(--s-3) + env(safe-area-inset-bottom)); display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
     height: var(--tabbar-h); padding: 6px; border-radius: 22px; background: #fff; box-shadow: var(--shadow-pop);
   }
   .tab { position: relative; display: grid; place-items: center; align-content: center; gap: 1px; border-radius: 16px; color: var(--ink-2); font-size: var(--fs-micro); font-weight: 500; text-decoration: none; isolation: isolate; }

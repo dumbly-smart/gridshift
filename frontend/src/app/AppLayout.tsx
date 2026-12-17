@@ -1,9 +1,10 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, Outlet, useLocation } from 'react-router';
+import { Link, Outlet, useLocation, useNavigate } from 'react-router';
 import { motion } from 'motion/react';
 import { SmoothNavLink } from '../lib/viewTransition';
-import { CalendarClock, ChartColumn, ChevronsUpDown, CircleHelp, Database, Download, House, LayoutDashboard, PanelLeftClose, PanelLeftOpen, PhoneCall, Plus, Workflow } from 'lucide-react';
+import { CalendarClock, ChartColumn, ChevronsUpDown, CircleHelp, Database, Download, House, LayoutDashboard, LogIn, LogOut, PanelLeftClose, PanelLeftOpen, PhoneCall, Plus, Workflow } from 'lucide-react';
 import { useWorkspace } from './workspace';
+import { setAccount, useAccount } from './account';
 import { HowWeKnow } from './HowWeKnow';
 import { DayForm, OutageForm, TaskForm } from './Forms';
 import { Toasts } from '../components/Feedback';
@@ -14,7 +15,7 @@ const NAV = [
   { to: '/app', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/app/workflow', label: 'Workflow', icon: Workflow },
   { to: '/app/schedule', label: 'Schedule', icon: CalendarClock },
-  { to: '/app/live', label: 'Live call', icon: PhoneCall },
+  { to: '/app/live', label: 'Live call', icon: PhoneCall, phoneAgent: true },
   { to: '/app/evaluation', label: 'Evaluation', icon: ChartColumn },
   { to: '/app/data', label: 'Data', icon: Database },
 ];
@@ -29,6 +30,9 @@ const visited = new Set<string>();
 /** The account corner: who this workspace belongs to, with the less-used actions in a small menu. */
 function Account({ collapsed, onHelp }: { collapsed: boolean; onHelp: () => void }) {
   const { exportWorkspace } = useWorkspace();
+  const { id, name, initials, note } = useAccount();
+  const navigate = useNavigate();
+  const signOut = () => { navigate('/'); setAccount('guest'); };
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -43,11 +47,13 @@ function Account({ collapsed, onHelp }: { collapsed: boolean; onHelp: () => void
       <button type="button" role="menuitem" onClick={pick(onHelp)}><CircleHelp size={17} aria-hidden />How GridShift works</button>
       <button type="button" role="menuitem" onClick={pick(exportWorkspace)}><Download size={17} aria-hidden />Download my data</button>
       <Link role="menuitem" to="/" onClick={() => setOpen(false)}><House size={17} aria-hidden />Home page</Link>
+      {id === 'guest' ? <Link role="menuitem" to="/login" onClick={() => setOpen(false)}><LogIn size={17} aria-hidden />Sign in</Link>
+        : <button type="button" role="menuitem" onClick={pick(signOut)}><LogOut size={17} aria-hidden />Sign out</button>}
     </motion.div>}
-    <button type="button" className={styles.accountButton} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(o => !o)} title={collapsed ? 'My business' : undefined}>
-      <span className={styles.avatar} aria-hidden>MB</span>
-      {!collapsed && <><span className={styles.accountText}><b>My business</b><small>Saved on this device</small></span><ChevronsUpDown size={16} aria-hidden className={styles.accountChevron} /></>}
-      {collapsed && <span className="visually-hidden">My business, account menu</span>}
+    <button type="button" className={styles.accountButton} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(o => !o)} title={collapsed ? name : undefined}>
+      <span className={styles.avatar} aria-hidden>{initials}</span>
+      {!collapsed && <><span className={styles.accountText}><b>{name}</b><small>{note}</small></span><ChevronsUpDown size={16} aria-hidden className={styles.accountChevron} /></>}
+      {collapsed && <span className="visually-hidden">{name}, account menu</span>}
     </button>
   </div>;
 }
@@ -56,6 +62,8 @@ const COLLAPSE_KEY = 'gridshift-sidebar-collapsed';
 
 export function AppLayout() {
   const workspace = useWorkspace();
+  const account = useAccount();
+  const nav = NAV.filter(item => !item.phoneAgent || account.phoneAgent);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === '1');
   useEffect(() => { localStorage.setItem(COLLAPSE_KEY, collapsed ? '1' : '0'); }, [collapsed]);
   const { pathname } = useLocation();
@@ -81,7 +89,7 @@ export function AppLayout() {
         </div>
         <button type="button" className={styles.newTask} onClick={ui.openTask} title={collapsed ? 'New task' : undefined}><Plus size={18} aria-hidden /><span>New task</span></button>
         <nav aria-label="App">
-          <ul className={styles.nav}>{NAV.map(item => <li key={item.to}><SmoothNavLink to={item.to} end={item.end} className={styles.navLink} title={collapsed ? item.label : undefined}>
+          <ul className={styles.nav}>{nav.map(item => <li key={item.to}><SmoothNavLink to={item.to} end={item.end} className={styles.navLink} title={collapsed ? item.label : undefined}>
             {isActive(item) && pill('nav-pill')}<item.icon size={19} aria-hidden className={styles.navIcon} /><span className={styles.navLabel}>{item.label}</span>
             {item.label === 'Schedule' && scheduled ? <span className={styles.badge}>{scheduled}<span className="visually-hidden"> tasks placed</span></span> : null}
           </SmoothNavLink></li>)}</ul>
@@ -101,7 +109,7 @@ export function AppLayout() {
       </main>
 
       <nav className={styles.tabbar} aria-label="App">
-        {NAV.map(item => <SmoothNavLink key={item.to} to={item.to} end={item.end} className={styles.tab}>{isActive(item) && pill('tab-pill')}<item.icon size={20} aria-hidden /><span>{item.label}</span></SmoothNavLink>)}
+        {nav.map(item => <SmoothNavLink key={item.to} to={item.to} end={item.end} className={styles.tab}>{isActive(item) && pill('tab-pill')}<item.icon size={20} aria-hidden /><span>{item.label}</span></SmoothNavLink>)}
       </nav>
     </div>
     <Toasts toasts={workspace.toasts} onDismiss={workspace.dismissToast} />
